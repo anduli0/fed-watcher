@@ -258,6 +258,9 @@ class BaseAgent(ABC):
         tasks = [self._call_claude(ctx, temperature=0.7) for _ in range(self.self_consistency_n)]
         results = await asyncio.gather(*tasks, return_exceptions=True)
         valid = [r for r in results if isinstance(r, AgentResult)]
+        # Drop samples that failed to parse so they are not medianed in as holds.
+        parsed = [r for r in valid if not _parse_failed(r)]
+        valid = parsed or valid
         if not valid:
             return await self._call_claude(ctx)
         if len(valid) == 1:
@@ -304,7 +307,12 @@ class BaseAgent(ABC):
             + self._user_message(ctx)
         )
         raw = await call_claude(self._system_prompt(), user_msg)
-        return self._parse(raw, ctx.horizon_keys, ctx.primary_key)
+        res = self._parse(raw, ctx.horizon_keys, ctx.primary_key)
+        if _parse_failed(res):
+            # One retry — a malformed JSON reply is usually a one-off.
+            raw = await call_claude(self._system_prompt(), user_msg)
+            res = self._parse(raw, ctx.horizon_keys, ctx.primary_key)
+        return res
 
     def _parse(self, raw: str, keys: list[str], primary: Optional[str] = None) -> AgentResult:
         primary = primary or (keys[0] if keys else "")
@@ -356,11 +364,19 @@ class BaseAgent(ABC):
             agent_name=self.agent_name,
             signal=signal,
             rate_path_delta_bps=0.0,
-            confidence=0.3,
+            confidence=0.0,
             reasoning=raw[:REASONING_TRUNCATE],
-            horizons={h: HorizonOutput(0.0, 0.3, "parse_failed") for h in keys},
+            # Unparseable reply: zero confidence so the aggregate and the
+            # probability distribution both ignore it (a 0 bps @ 0.3 placeholder
+            # used to be averaged in as a real "hold" vote).
+            horizons={h: HorizonOutput(0.0, 0.0, "parse_failed") for h in keys},
             primary_key=primary,
+            limited_mode=True,
         )
+
+
+def _parse_failed(r: "AgentResult") -> bool:
+    return bool(r.horizons) and all(h.rationale == "parse_failed" for h in r.horizons.values())
 
 
 OUTPUT_SCHEMA = """
@@ -386,16 +402,22 @@ CRITICAL RULES — FAILURE TO COMPLY HURTS COMMITTEE ACCURACY:
    Long-run keys anchor to your long-run neutral rate view (~2.5-3%); deviation =
    (neutral - current) + structural premium. Two large-magnitude sign reversals is incoherent.
 
-2. CONFIDENCE CALIBRATION (be brutally honest — your confidence is precision-weighted):
-   - 0.80-0.90: You have direct, fresh, unambiguous data + a clear analytical chain → reasoning cites specifics.
-   - 0.60-0.80: Strong data but some interpretation uncertainty or one missing input.
-   - 0.40-0.60: Mixed signals, partial data, OR your domain only weakly informs this horizon.
-   - 0.20-0.40: Sparse data, you are inferring more than measuring.
-   - 0.10-0.20: You essentially have no signal — be honest, do not fabricate certainty.
-   Confidence should normally DECLINE with distance: the next meeting is far more knowable
-   than a meeting two years out, and "30y" is essentially a neutral-rate assumption.
-   NEVER report confidence > 0.85 unless you can cite at least 3 specific data points.
-   Overconfident guessing is the #1 source of committee error and is penalized in accuracy tracking.
+2. CONFIDENCE = A PROBABILITY (not a mood, not a data-quality score):
+   "confidence" for a key is YOUR PROBABILITY (0.05-0.95) that the realized cumulative
+   change after that meeting equals your delta_bps, i.e. lands on the same 25 bp state.
+   It is scored against the actual FOMC outcome (Brier score) once the meeting passes,
+   so report the number you would bet on — neither padded nor shaded down.
+   Typical honest ranges when your call agrees with the market-implied path and Fed guidance:
+   - next meeting (decision days-weeks away):   0.75-0.95
+   - 2-4 meetings out:                          0.50-0.75
+   - ~12 months out:                            0.35-0.55
+   - 2-3 years out:                             0.20-0.35
+   - "5y" / "10y" / "30y":                      0.15-0.30
+   Go LOWER when your call departs from market pricing, data conflict, or your inputs
+   are missing; go to the top of a range only when you can cite specific supporting data.
+   Past scoring showed this committee was UNDER-confident (calls stated at >=0.6 were right
+   ~98% of the time), so do not discount a well-supported call out of habit.
+   Probability must not rise with distance: a later meeting is never more certain than an earlier one.
 
 3. DELTA_BPS PRECISION:
    - Cumulative change from CURRENT Fed Funds Rate in effect after that meeting. Negative = cuts. Positive = hikes.
