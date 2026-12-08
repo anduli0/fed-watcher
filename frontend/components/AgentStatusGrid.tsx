@@ -45,6 +45,11 @@ export default function AgentStatusGrid({ agents }: { agents: AgentStatus[] }) {
             {specialists.length}/9
           </span>
         </div>
+        <p className="text-[10px] text-[var(--color-text-muted)] -mt-2 mb-3 leading-relaxed">
+          {lang === "en"
+            ? "% = the agent's own stated probability that its bps call for that meeting is exactly right (same 25 bp level). It is a subjective probability, NOT a historical hit frequency; the card shows the headline meeting (~12 months out), so it is naturally lower than for the next meeting. Scored against real FOMC outcomes as meetings pass."
+            : "% = 에이전트가 직접 제시한 주관적 확률(해당 회의에서 자신의 bp 예측이 같은 25bp 수준으로 적중할 확률)입니다. 과거 적중 빈도가 아닙니다. 카드는 약 12개월 뒤 헤드라인 회의 기준이라 다음 회의보다 낮게 나오는 것이 정상이며, 회의 결과가 나올 때마다 실제 결과로 채점·보정됩니다."}
+        </p>
         <div className="grid grid-cols-1 sm:grid-cols-3 lg:grid-cols-5 gap-2">
           {specialists.map(a => (
             <SpecialistCard key={a.agent_id} a={a} expanded={expanded} onClick={setExpanded} lang={lang} T={T} />
@@ -167,8 +172,8 @@ function SpecialistCard({ a, expanded, onClick, lang, T }: { a: AgentStatus; exp
             }}
           />
         </div>
-        <span className="text-[10px] text-[var(--color-text-muted)]">
-          {(a.confidence * 100).toFixed(0)}%
+        <span className="text-[10px] text-[var(--color-text-muted)]" title={lang === "en" ? "Stated probability (subjective, not a hit frequency)" : "제시 확률 (주관적 확률, 적중 빈도 아님)"}>
+          {lang === "en" ? "p " : "확률 "}{(a.confidence * 100).toFixed(0)}%
         </span>
       </div>
       {isExp && (
@@ -220,8 +225,8 @@ function RegionalCard({ a, expanded, onClick, lang, T }: { a: AgentStatus; expan
               a.confidence >= 0.4 ? "var(--color-gold)" : "var(--color-slate-400)",
           }} />
         </div>
-        <span className="text-[9px] text-[var(--color-text-muted)]">
-          {(a.confidence * 100).toFixed(0)}%
+        <span className="text-[9px] text-[var(--color-text-muted)]" title={lang === "en" ? "Stated probability (subjective, not a hit frequency)" : "제시 확률 (주관적 확률, 적중 빈도 아님)"}>
+          {lang === "en" ? "p " : "확률 "}{(a.confidence * 100).toFixed(0)}%
         </span>
       </div>
       {isExp && <HorizonGrid a={a} lang={lang} />}

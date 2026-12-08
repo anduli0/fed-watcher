@@ -321,17 +321,31 @@ async def _trigger_cycle_inner(cycle_type: str = "scheduled"):
             )
 
             published_delta = stabilized.published_delta
+            conf_published = agg["confidence"]
+            changed = stabilized.changed
+            streak = stabilized.unchanged_streak
+
+            # Single source of truth: the published call and its probability are
+            # read off the same committee distribution the UI draws as the
+            # cut/hold/hike bar. (The EMA stabilizer used to publish e.g. "hold"
+            # while the bar said "hike 83%".) Stability now comes from a
+            # probability-margin hysteresis inside modal_call; the stabilizer's
+            # raw/smoothed values are still stored for diagnostics.
+            from backend.calibration.learner import modal_call
+            mc = modal_call(agg.get("probs"), prev_delta if prev is not None else None)
+            if mc is not None:
+                published_delta, conf_published = mc
+                changed = prev is not None and abs(published_delta - (prev_delta or 0.0)) >= 1.0
+                streak = 0 if (changed or prev is None) else prev_streak + 1
 
             if abs(published_delta - (prev_delta or 0.0)) >= 1.0:
                 changed_horizons.append(h)
 
-            conf_published = agg["confidence"]
-
             justification = None
-            if stabilized.changed:
+            if changed:
                 try:
                     justification = await justify_change(
-                        stabilized.published_delta, prev_delta, event, result["agent_results"]
+                        published_delta, prev_delta, event, result["agent_results"]
                     )
                 except Exception:
                     justification = None
@@ -353,7 +367,7 @@ async def _trigger_cycle_inner(cycle_type: str = "scheduled"):
                 "confidence": conf_published,
                 "signal": sig,
                 "trigger_event": event.get("label") if event else None,
-                "unchanged_streak_days": stabilized.unchanged_streak,
+                "unchanged_streak_days": streak,
                 "change_justification": justification,
                 "is_published": immediate_publish,
                 "probs_json": json.dumps(agg.get("probs")) if agg.get("probs") else None,

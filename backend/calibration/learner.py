@@ -98,6 +98,39 @@ def state_distribution(deltas: list[float], weights: list[float], confs: list[fl
     }
 
 
+CALL_HYSTERESIS = 0.08   # probability margin a rival scenario needs to displace the standing call
+
+
+def modal_call(probs: dict | None, prev_state: float | None = None,
+               hysteresis: float = CALL_HYSTERESIS) -> tuple[float, float] | None:
+    """Published call derived from the SAME distribution the UI draws, so the
+    headline number and the cut/hold/hike bar can never disagree.
+
+    1. Direction = the largest of P(cut) / P(hold) / P(hike).
+    2. Level     = the most likely 25 bp state inside that direction.
+    3. Stability = the standing call (prev_state) is kept unless a rival beats
+       it by `hysteresis` in probability — replaces the old EMA lag, which let
+       the published number trail the distribution by several cycles.
+    Returns (state_bps, probability_of_that_direction) or None if no pmf."""
+    if not probs or probs.get("p_hike") is None or not probs.get("states"):
+        return None
+    st = {int(k): float(v) for k, v in probs["states"].items()}
+    dirs = {-1: float(probs["p_cut"]), 0: float(probs["p_hold"]), 1: float(probs["p_hike"])}
+    prev = None
+    if prev_state is not None and float(prev_state) == int(prev_state) and int(prev_state) in st:
+        prev = int(prev_state)
+    best_dir = max(dirs, key=lambda k: dirs[k])
+    if prev is not None:
+        pd = _sign(prev)
+        if pd != best_dir and dirs[best_dir] - dirs[pd] < hysteresis:
+            best_dir = pd
+    cands = [s for s in st if _sign(s) == best_dir]
+    best = max(cands, key=lambda s: st[s])
+    if prev is not None and prev in cands and st[best] - st[prev] < hysteresis:
+        best = prev
+    return float(best), round(dirs[best_dir], 3)
+
+
 def brier_3way(p_cut: float, p_hold: float, p_hike: float, realized_bps: float) -> float:
     r = _sign(realized_bps)
     y = {-1: 0.0, 0: 0.0, 1: 0.0}
