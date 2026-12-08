@@ -142,6 +142,33 @@ jobs:
         with:
           path: frontend/out
 
+      # GitHub's Pages API intermittently fails with "No artifacts named
+      # github-pages were found" right after upload (12-07, 12-08). The data is
+      # already persisted, so just retry the deploy instead of losing the update.
       - name: Deploy to GitHub Pages
-        id: deployment
+        id: deploy1
+        continue-on-error: true
         uses: actions/deploy-pages@v4
+
+      - name: Wait before deploy retry
+        if: ${{ steps.deploy1.outcome == 'failure' }}
+        run: sleep 60
+
+      - name: Deploy to GitHub Pages (retry 1)
+        id: deploy2
+        if: ${{ steps.deploy1.outcome == 'failure' }}
+        continue-on-error: true
+        uses: actions/deploy-pages@v4
+
+      - name: Wait before final deploy retry
+        if: ${{ steps.deploy1.outcome == 'failure' && steps.deploy2.outcome == 'failure' }}
+        run: sleep 180
+
+      - name: Deploy to GitHub Pages (retry 2)
+        id: deploy3
+        if: ${{ steps.deploy1.outcome == 'failure' && steps.deploy2.outcome == 'failure' }}
+        uses: actions/deploy-pages@v4
+
+      - name: Record page URL
+        id: deployment
+        run: echo "page_url=${{ steps.deploy1.outputs.page_url || steps.deploy2.outputs.page_url || steps.deploy3.outputs.page_url }}" >> "$GITHUB_OUTPUT"
