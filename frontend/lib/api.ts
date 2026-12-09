@@ -150,6 +150,12 @@ export interface LearningStatus {
 export interface AllHorizons {
   as_of: string;
   current_rate_pct: number | null;
+  // FOMC decision already announced but not yet in the official DFF print;
+  // current_rate_pct and every delta already include it.
+  pending_decision?: {
+    decision_date: string; change_bps: number;
+    range_low: number; range_high: number; source: string;
+  } | null;
   primary: Horizon | null;
   items: HorizonForecast[];            // ordered: today → each FOMC → 5y → 10y → 30y
 }
