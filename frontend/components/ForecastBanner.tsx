@@ -53,6 +53,20 @@ export default function ForecastBanner({ horizons, history, activeHorizon: activ
   return (
     <div className="card space-y-4">
       <HorizonSelector horizons={horizons} active={active} onChange={setActive} />
+      {horizons?.pending_decision && (
+        <div className="text-xs rounded-md px-3 py-2"
+          style={{ background: "var(--color-navy-700)", border: "1px solid var(--color-gold)", color: "var(--color-text-primary)" }}>
+          {(() => {
+            const p = horizons.pending_decision!;
+            const up = p.change_bps > 0;
+            const rng = `${p.range_low.toFixed(2)}–${p.range_high.toFixed(2)}%`;
+            const cur = horizons.current_rate_pct != null ? `${horizons.current_rate_pct.toFixed(2)}%` : "";
+            return lang === "ko"
+              ? `${p.decision_date} FOMC: ${Math.abs(p.change_bps)}bp ${up ? "인상" : "인하"} → 목표범위 ${rng}. 현재 금리 ${cur}(추정) 기준으로 모든 예측을 다시 계산했습니다. 아래 수치는 이 새 수준 대비 추가 변화입니다.`
+              : `${p.decision_date} FOMC: ${up ? "raised" : "cut"} ${Math.abs(p.change_bps)} bps → target range ${rng}. All forecasts are re-based to the new current rate ${cur} (estimated); figures below are further changes from this level.`;
+          })()}
+        </div>
+      )}
 
       <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-2">
         <div>

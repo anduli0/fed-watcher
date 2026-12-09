@@ -45,11 +45,17 @@ def _serialize_horizon(f: HorizonForecast) -> dict:
 
 # ── FOMC-meeting horizon endpoints ─────────────────────────────────────────
 
+_LAST_PENDING: dict | None = None   # FOMC decision not yet in the DFF print (set by _current_dff)
+
+
 async def _current_dff() -> float | None:
-    """Latest effective Fed Funds Rate (%) — anchor for implied rate levels."""
+    """Current policy rate (%) — anchor for implied rate levels. Includes an
+    FOMC decision that the official DFF print has not caught up with yet."""
+    global _LAST_PENDING
     try:
         from backend.data.fred_client import fetch_series
         s = await fetch_series("DFF")
+        _LAST_PENDING = s.pending
         return s.latest_value
     except Exception:
         return None
@@ -149,6 +155,7 @@ async def get_all_horizons(db: AsyncSession = Depends(get_db)):
         "as_of": today.isoformat(),
         "current_rate_pct": round(dff, 2) if dff is not None else None,
         "primary": primary,
+        "pending_decision": _LAST_PENDING,
         "items": [_synth_today(dff, today)] + items,
     }
 

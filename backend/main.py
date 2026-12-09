@@ -127,11 +127,28 @@ async def _trigger_cycle_inner(cycle_type: str = "scheduled"):
         # deviations must be argued. Falls back to the 2Y-DFF spread heuristic.
         market_prior_text = ""
         market_implied: dict[str, float] = {}
+        baseline_rate: float | None = None   # current policy rate all deltas are measured from
+        decision_note = ""
+        _pend = None
         try:
             from backend.data.fred_client import get_macro_snapshot
             from backend.data.forward_curve import market_forward_path
             macro = await get_macro_snapshot()
             dff_v, gs2_v = macro.get("DFF"), macro.get("GS2")
+            baseline_rate = dff_v
+            _pend = getattr(macro.series.get("DFF"), "pending", None)
+            if _pend:
+                decision_note = (
+                    f"IMPORTANT — THE FED JUST MOVED: on {_pend['decision_date']} the FOMC changed the "
+                    f"target range by {_pend['change_bps']:+d} bps to {_pend['range_low']:.2f}-"
+                    f"{_pend['range_high']:.2f}%. That move is DONE. The current rate is now "
+                    f"~{dff_v:.2f}% and every delta_bps you report is measured from this NEW level "
+                    f"(a meeting where nothing further happens is 0, not {_pend['change_bps']:+d}).\n"
+                )
+                AL.system_event(
+                    f"FOMC {_pend['decision_date']}: {_pend['change_bps']:+d} bps → target "
+                    f"{_pend['range_low']:.2f}-{_pend['range_high']:.2f}% · baseline now {dff_v:.2f}%"
+                )
             fp = await market_forward_path(specs, dff_v)
             if fp and fp.implied_bps:
                 market_implied = dict(fp.implied_bps)
@@ -156,6 +173,8 @@ async def _trigger_cycle_inner(cycle_type: str = "scheduled"):
                 )
         except Exception as e:
             logger.warning("Market prior unavailable: %s", e)
+        if decision_note:
+            market_prior_text = decision_note + market_prior_text
 
         # Previous cycle's process self-review, injected as guidance
         self_critique = None
@@ -284,6 +303,39 @@ async def _trigger_cycle_inner(cycle_type: str = "scheduled"):
         report_ko = result.get("report_ko", result.get("report_text", ""))
         report_en = result.get("report_en", "")
         changed_horizons: list[str] = []
+
+        # Baseline rebase: published deltas are cumulative from the CURRENT rate,
+        # so when the Fed moves, every standing call is re-expressed from the new
+        # level (a "+50 by Dec-2027" made before a +25 hike is "+25" afterwards).
+        # The last baseline is kept in model_state.
+        rebase_bps = 0.0
+        try:
+            import json as _json
+            from sqlalchemy import select as _select
+            from backend.database.models import ModelState
+            _row = (await db.execute(
+                _select(ModelState).where(ModelState.key == "baseline_rate_v1")
+            )).scalar_one_or_none()
+            _old = _json.loads(_row.value_json).get("rate") if _row and _row.value_json else None
+            if _old is None and _pend and baseline_rate is not None:
+                # First cycle with this logic lands right after a decision.
+                _old = baseline_rate - _pend["change_bps"] / 100.0
+            if baseline_rate is not None:
+                if _old is not None:
+                    _move = (baseline_rate - float(_old)) * 100.0
+                    if abs(_move) >= 12.5:
+                        rebase_bps = round(_move / 25.0) * 25.0
+                        AL.system_event(
+                            f"Policy rate moved {_move:+.0f} bps ({float(_old):.2f}% → {baseline_rate:.2f}%) — "
+                            f"standing calls rebased by {-rebase_bps:+.0f} bps"
+                        )
+                if _row is None:
+                    _row = ModelState(key="baseline_rate_v1")
+                    db.add(_row)
+                _row.value_json = _json.dumps({"rate": baseline_rate})
+                await db.commit()
+        except Exception as e:
+            logger.warning("Baseline rebase check failed: %s", e)
         for h in result["horizon_order"]:
             agg = result["horizons"][h]
             sp = spec_map.get(h)
@@ -298,7 +350,7 @@ async def _trigger_cycle_inner(cycle_type: str = "scheduled"):
             prev = await crud.get_latest_horizon_forecast(db, h)
             if prev is not None and (prev.confidence or 0.0) <= 0.0:
                 prev = None   # empty-aggregate artifact (no agent cleared the floor) — not a real prior
-            prev_delta = prev.published_delta if prev else 0.0
+            prev_delta = (prev.published_delta - rebase_bps) if prev else 0.0
             prev_streak = prev.unchanged_streak_days if prev else 0
 
             # Pull recent raw deltas for this horizon → adaptive alpha selection

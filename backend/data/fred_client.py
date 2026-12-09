@@ -38,6 +38,9 @@ class SeriesData:
     latest_date: Optional[str]
     prior_value: Optional[float]
     mom_change: Optional[float]
+    # DFF only: an FOMC decision not yet in the official print (see policy_rate.py).
+    # When set, latest_value already includes it.
+    pending: Optional[dict] = None
 
 
 @dataclass
@@ -87,6 +90,24 @@ async def fetch_series(series_id: str) -> SeriesData:
         prior_value=prior_val,
         mom_change=mom,
     )
+    if series_id == "DFF" and latest_val is not None:
+        # Right after an FOMC decision the DFF print is 1-2 days stale. Use the
+        # announced target range so "current rate" moves the moment the Fed does.
+        try:
+            from backend.data.policy_rate import pending_decision
+            pend = await pending_decision(latest_date)
+            if pend:
+                result.prior_value = latest_val
+                result.latest_value = round(latest_val + pend["change_bps"] / 100.0, 2)
+                result.mom_change = round(pend["change_bps"] / 100.0, 2)
+                result.label = (
+                    f"Fed Funds Rate (Effective, estimated AFTER the {pend['decision_date']} FOMC "
+                    f"decision of {pend['change_bps']:+d} bps to a {pend['range_low']:.2f}-"
+                    f"{pend['range_high']:.2f}% target range; last official print {latest_val})"
+                )
+                result.pending = pend
+        except Exception:
+            pass
     data_cache.set(cache_key, result.__dict__)
     return result
 
